@@ -1,38 +1,183 @@
 // ./api/message.ts
 import { Router, Request, Response } from "express";
-import { pool } from "../db"; // убедитесь, что путь к db.ts правильный
+import prisma from "../db";
 
 const messageRouter = Router();
 
-// GET /api/message — получить все сообщения
+// GET /api/message?chatId=123 — получить сообщения конкретного чата
 messageRouter.get("/", async (req: Request, res: Response) => {
   try {
-    const result = await pool.query("SELECT * FROM messages ORDER BY created_at DESC");
-    res.json(result.rows);
+    const { chatId } = req.query;
+
+    if (!chatId) {
+      return res.status(400).json({ error: "Требуется параметр: chatId" });
+    }
+
+    const messages = await prisma.message.findMany({
+      where: {
+        chatId: Number(chatId)
+      },
+      include: {
+        author: {
+          select: {
+            id: true,
+            username: true,
+            email: true
+          }
+        }
+      },
+      orderBy: {
+        createdAt: "asc"
+      }
+    });
+
+    res.json(messages);
   } catch (err) {
     console.error("Ошибка при получении сообщений:", err);
     res.status(500).json({ error: "Не удалось загрузить сообщения" });
   }
 });
 
-// POST /api/message — отправить новое сообщение
+// POST /api/message — отправить новое сообщение в чат
 messageRouter.post("/", async (req: Request, res: Response) => {
-  const { user_id, text } = req.body;
+  const { chatId, authorId, content } = req.body;
 
-  // Простая валидация
-  if (!user_id || !text) {
-    return res.status(400).json({ error: "Требуются поля: user_id и text" });
+  // Валидация обязательных полей
+  if (!chatId || !authorId || !content) {
+    return res.status(400).json({ 
+      error: "Требуются поля: chatId, authorId, content" 
+    });
+  }
+
+  if (typeof content !== "string" || content.trim().length === 0) {
+    return res.status(400).json({ error: "Сообщение не может быть пустым" });
   }
 
   try {
-    const result = await pool.query(
-      "INSERT INTO messages (user_id, text) VALUES ($1, $2) RETURNING *",
-      [user_id, text]
-    );
-    res.status(201).json(result.rows[0]);
-  } catch (err) {
+    // Проверка: существует ли чат и является ли пользователь участником
+    const chatUser = await prisma.chatUser.findUnique({
+      where: {
+        chatId_userId: {
+          chatId: Number(chatId),
+          userId: Number(authorId)
+        }
+      }
+    });
+
+    if (!chatUser) {
+      return res.status(403).json({ 
+        error: "Пользователь не является участником этого чата" 
+      });
+    }
+
+    // Создание сообщения
+    const newMessage = await prisma.message.create({
+      data: {
+        content: content.trim(),
+        authorId: Number(authorId),
+        chatId: Number(chatId)
+      },
+      include: {
+        author: {
+          select: {
+            id: true,
+            username: true
+          }
+        }
+      }
+    });
+
+    res.status(201).json(newMessage);
+  } catch (err: any) {
     console.error("Ошибка при сохранении сообщения:", err);
+    
+    if (err.code === "P2002") {
+      return res.status(409).json({ error: "Конфликт данных" });
+    }
+    
     res.status(500).json({ error: "Не удалось отправить сообщение" });
+  }
+});
+// DELETE /api/message/:id — удалить сообщение (только автор или админ)
+messageRouter.delete("/:id", async (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { userId } = req.body;
+
+  if (!userId) {
+    return res.status(401).json({ error: "Требуется авторизация" });
+  }
+
+  try {
+    const message = await prisma.message.findUnique({
+      where: { id: Number(id) }
+    });
+
+    if (!message) {
+      return res.status(404).json({ error: "Сообщение не найдено" });
+    }
+
+
+    if (message.authorId === Number(userId)) {
+      await prisma.message.delete({ where: { id: Number(id) } });
+      return res.json({ success: true, message: "Сообщение удалено" });
+    }
+
+    
+    const chatUser = await prisma.chatUser.findUnique({
+      where: {
+        chatId_userId: {
+          chatId: message.chatId,
+          userId: Number(userId)
+        }
+      }
+    });
+
+    if (!chatUser || chatUser.role !== "admin") {
+      return res.status(403).json({ error: "Нет прав на удаление" });
+    }
+
+    await prisma.message.delete({ where: { id: Number(id) } });
+    res.json({ success: true, message: "Сообщение удалено" });
+
+  } catch (err) {
+    console.error("Ошибка при удалении сообщения:", err);
+    res.status(500).json({ error: "Не удалось удалить сообщение" });
+  }
+});
+
+
+messageRouter.get("/:id", async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+
+    const message = await prisma.message.findUnique({
+      where: { id: Number(id) },
+      include: {
+        author: {
+          select: {
+            id: true,
+            username: true,
+            email: true
+          }
+        },
+        chat: {
+          select: {
+            id: true,
+            name: true,
+            isGroup: true
+          }
+        }
+      }
+    });
+
+    if (!message) {
+      return res.status(404).json({ error: "Сообщение не найдено" });
+    }
+
+    res.json(message);
+  } catch (err) {
+    console.error("Ошибка при получении сообщения:", err);
+    res.status(500).json({ error: "Не удалось загрузить сообщение" });
   }
 });
 
