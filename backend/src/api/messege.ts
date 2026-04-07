@@ -1,11 +1,25 @@
-// ./api/message.ts
 import { Router, Request, Response } from "express";
 import prisma from "../db";
 
 const messageRouter = Router();
 
-// GET /api/message?chatId=123 — получить сообщения конкретного чата
-messageRouter.get("/", async (req: Request, res: Response) => {
+// Интерфейсы для типизации
+interface MessageQuery {
+  chatId?: string;
+}
+
+interface MessageCreateBody {
+  chatId?: string | number;
+  authorId?: string | number;
+  content?: string;
+}
+
+interface DeleteBody {
+  userId?: string | number;
+}
+
+// GET /api/message?chatId=123
+messageRouter.get("/", async (req: Request<{}, {}, {}, MessageQuery>, res: Response) => {
   try {
     const { chatId } = req.query;
 
@@ -38,11 +52,10 @@ messageRouter.get("/", async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/message — отправить новое сообщение в чат
-messageRouter.post("/", async (req: Request, res: Response) => {
+// POST /api/message
+messageRouter.post("/", async (req: Request<{}, {}, MessageCreateBody>, res: Response) => {
   const { chatId, authorId, content } = req.body;
 
-  // Валидация обязательных полей
   if (!chatId || !authorId || !content) {
     return res.status(400).json({ 
       error: "Требуются поля: chatId, authorId, content" 
@@ -54,7 +67,6 @@ messageRouter.post("/", async (req: Request, res: Response) => {
   }
 
   try {
-    // Проверка: существует ли чат и является ли пользователь участником
     const chatUser = await prisma.chatUser.findUnique({
       where: {
         chatId_userId: {
@@ -70,7 +82,6 @@ messageRouter.post("/", async (req: Request, res: Response) => {
       });
     }
 
-    // Создание сообщения
     const newMessage = await prisma.message.create({
       data: {
         content: content.trim(),
@@ -98,8 +109,9 @@ messageRouter.post("/", async (req: Request, res: Response) => {
     res.status(500).json({ error: "Не удалось отправить сообщение" });
   }
 });
-// DELETE /api/message/:id — удалить сообщение (только автор или админ)
-messageRouter.delete("/:id", async (req: Request, res: Response) => {
+
+// DELETE /api/message/:id
+messageRouter.delete("/:id", async (req: Request<{ id: string }, {}, DeleteBody>, res: Response) => {
   const { id } = req.params;
   const { userId } = req.body;
 
@@ -116,13 +128,11 @@ messageRouter.delete("/:id", async (req: Request, res: Response) => {
       return res.status(404).json({ error: "Сообщение не найдено" });
     }
 
-
     if (message.authorId === Number(userId)) {
       await prisma.message.delete({ where: { id: Number(id) } });
       return res.json({ success: true, message: "Сообщение удалено" });
     }
 
-    
     const chatUser = await prisma.chatUser.findUnique({
       where: {
         chatId_userId: {
@@ -145,8 +155,8 @@ messageRouter.delete("/:id", async (req: Request, res: Response) => {
   }
 });
 
-
-messageRouter.get("/:id", async (req: Request, res: Response) => {
+// GET /api/message/:id
+messageRouter.get("/:id", async (req: Request<{ id: string }>, res: Response) => {
   try {
     const { id } = req.params;
 
